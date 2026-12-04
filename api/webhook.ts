@@ -28,11 +28,23 @@ async function send(chatId: string, text: string, opts: Record<string, unknown> 
   }
 }
 
-async function sendPhoto(chatId: string, photoUrl: string, caption = ''): Promise<void> {
+async function sendPhoto(chatId: string, imageBuffer: ArrayBuffer, caption = ''): Promise<void> {
+  const boundary = 'boundary' + Date.now()
+  const metaStr = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n` +
+    `--${boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n${caption}\r\n` +
+    `--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="screenshot.png"\r\nContent-Type: image/png\r\n\r\n`
+  const endStr = `\r\n--${boundary}--\r\n`
+  const meta = new TextEncoder().encode(metaStr)
+  const end = new TextEncoder().encode(endStr)
+  const img = new Uint8Array(imageBuffer)
+  const body = new Uint8Array(meta.length + img.length + end.length)
+  body.set(meta, 0)
+  body.set(img, meta.length)
+  body.set(end, meta.length + img.length)
   await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendPhoto`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, photo: photoUrl, caption, parse_mode: 'HTML' }),
+    headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+    body,
   })
 }
 
@@ -285,8 +297,15 @@ async function cmdVerArchivo(path: string, repo = GITHUB_REPO): Promise<string> 
 }
 
 async function cmdCaptura(chatId: string, url: string): Promise<void> {
-  const imgUrl = `https://image.thum.io/get/width/1280/crop/900/${encodeURIComponent(url)}`
-  await sendPhoto(chatId, imgUrl, `Captura: ${url}`)
+  // Fetch screenshot binary via microlink API and upload directly to Telegram
+  const microlinkUrl = `https://api.microlink.io?url=${encodeURIComponent(url)}&screenshot=true&meta=false&embed=screenshot.url`
+  const imgRes = await fetch(microlinkUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } })
+  if (!imgRes.ok) {
+    await send(chatId, `No se pudo capturar: ${url}`)
+    return
+  }
+  const buffer = await imgRes.arrayBuffer()
+  await sendPhoto(chatId, buffer, `Captura: ${url}`)
 }
 
 // ─── AI (Claude primero, OpenRouter como fallback) ────────────────────────────
