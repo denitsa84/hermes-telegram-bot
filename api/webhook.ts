@@ -380,6 +380,9 @@ async function askAI(msg: string): Promise<{ response: string; is_task: boolean;
 // In-memory task queue (resets on cold start, but sufficient for session use)
 const taskQueue: Array<{ summary: string; date: string }> = []
 
+// Deduplica updates por ID para evitar procesar reintentos de Telegram
+const seenUpdates = new Set<number>()
+
 // ─── Help ─────────────────────────────────────────────────────────────────────
 
 const HELP = `<b>Hermes v2 — Control de Astro Aureum</b>
@@ -418,13 +421,27 @@ export default async function handler(req: any, res: any) {
     return res.status(401).end()
   }
 
+  // Deduplicar por update_id — evita mensajes duplicados por reintentos de Telegram
+  const updateId: number | undefined = req.body?.update_id
+  if (updateId !== undefined) {
+    if (seenUpdates.has(updateId)) return res.status(200).end()
+    seenUpdates.add(updateId)
+    if (seenUpdates.size > 1000) {
+      const oldest = [...seenUpdates].slice(0, 500)
+      oldest.forEach(id => seenUpdates.delete(id))
+    }
+  }
+
+  // ACK inmediato: Telegram no reintenta si recibe 200 rapido
+  res.status(200).json({ ok: true })
+
   // ── Callback query (confirmations via inline buttons) ──
   const cb = req.body?.callback_query
   if (cb) {
     const chatId = String(cb.message?.chat?.id || '')
     if (chatId !== ALLOWED_CHAT_ID) {
       await answerCallback(cb.id, 'No autorizado')
-      return res.status(200).json({ ok: true })
+      return
     }
     await answerCallback(cb.id)
     const data = cb.data || ''
@@ -445,77 +462,77 @@ export default async function handler(req: any, res: any) {
       await send(chatId, 'Deployment cancelado.')
     }
 
-    return res.status(200).json({ ok: true })
+    return
   }
 
   // ── Regular message ──
   const msg = req.body?.message
-  if (!msg?.chat?.id) return res.status(200).json({ ok: true })
+  if (!msg?.chat?.id) return
 
   const chatId = String(msg.chat.id)
-  if (chatId !== ALLOWED_CHAT_ID) return res.status(200).json({ ok: true })
+  if (chatId !== ALLOWED_CHAT_ID) return
 
   const text = (msg.text || msg.caption || '').trim()
-  if (!text) return res.status(200).json({ ok: true })
+  if (!text) return
 
   try {
     await typing(chatId)
 
     if (text === '/start' || text === '/ayuda' || text === '/help') {
       await send(chatId, HELP)
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/biz' || text === '/dashboard') {
       await send(chatId, await cmdDashboard())
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/ventas') {
       await send(chatId, await cmdVentas())
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/shivani') {
       await send(chatId, await cmdShivani())
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/leads') {
       await send(chatId, await cmdLeads())
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/stripe') {
       await send(chatId, await cmdStripe())
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/preview' || text === '/deploys') {
       await send(chatId, await cmdPreview())
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/git' || text.startsWith('/git ')) {
       const repo = text.split(' ')[1] || GITHUB_REPO
       await send(chatId, await cmdGit(repo))
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text.startsWith('/ver ')) {
       const path = text.slice(5).trim()
       if (!path) {
         await send(chatId, 'Uso: /ver ruta/al/archivo.ts')
-        return res.status(200).json({ ok: true })
+        return
       }
       await send(chatId, await cmdVerArchivo(path))
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text.startsWith('/captura') || text.startsWith('/screenshot')) {
       const url = text.split(' ')[1] || 'https://astroaureum.com'
       await cmdCaptura(chatId, url)
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/deploy') {
@@ -526,7 +543,7 @@ export default async function handler(req: any, res: any) {
           { text: 'Cancelar', callback_data: 'deploy_cancel' },
         ]])
       )
-      return res.status(200).json({ ok: true })
+      return
     }
 
     if (text === '/tasks') {
@@ -536,7 +553,7 @@ export default async function handler(req: any, res: any) {
         const lines = taskQueue.map((t, i) => `${i + 1}. ${t.summary} (${t.date})`)
         await send(chatId, `<b>Tareas de esta sesion (${taskQueue.length}):</b>\n\n${lines.join('\n')}`)
       }
-      return res.status(200).json({ ok: true })
+      return
     }
 
     // ── AI Chat ──
@@ -551,6 +568,4 @@ export default async function handler(req: any, res: any) {
     console.error('Webhook error:', err)
     try { await send(chatId, `Error: ${String(err).slice(0, 200)}`) } catch {}
   }
-
-  return res.status(200).json({ ok: true })
 }
